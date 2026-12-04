@@ -1,0 +1,1077 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>TG Clicker: Clean Monetization Architecture</title>
+    <!-- Telegram WebApp SDK -->
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <!-- Tone.js для звуковых эффектов без внешних файлов -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--tg-theme-bg-color, #0f172a);
+            color: var(--tg-theme-text-color, #f8fafc);
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+            overflow-x: hidden;
+        }
+
+        @keyframes pulseGlow {
+            0%, 100% { box-shadow: 0 0 25px rgba(250, 204, 21, 0.35), inset 0 0 15px rgba(255, 255, 255, 0.4); }
+            50% { box-shadow: 0 0 45px rgba(250, 204, 21, 0.65), inset 0 0 25px rgba(255, 255, 255, 0.6); }
+        }
+
+        .coin-btn {
+            background: radial-gradient(circle at 30% 30%, #fde047, #eab308 60%, #a16207 100%);
+            animation: pulseGlow 3s infinite ease-in-out;
+            transition: transform 0.08s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+
+        .coin-btn:active {
+            transform: scale(0.92);
+        }
+
+        @keyframes floatUp {
+            0% {
+                opacity: 1;
+                transform: translateY(0) scale(1);
+            }
+            100% {
+                opacity: 0;
+                transform: translateY(-90px) scale(1.25);
+            }
+        }
+
+        .floating-text {
+            position: fixed;
+            pointer-events: none;
+            font-weight: 800;
+            font-size: 1.5rem;
+            color: #fef08a;
+            text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+            animation: floatUp 0.85s ease-out forwards;
+            z-index: 50;
+        }
+
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between bg-slate-950 text-slate-100">
+
+    <!-- Верхняя панель: Статус среды Telegram и Баланс -->
+    <header class="p-4 bg-slate-900/90 backdrop-blur-md border-b border-slate-800 sticky top-0 z-30">
+        <div class="max-w-md mx-auto">
+            <div class="flex items-center justify-between mb-3">
+                <div class="flex items-center space-x-2">
+                    <div id="tg-status-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse"></div>
+                    <span id="tg-env-label" class="text-xs font-medium text-slate-400">Browser Sandbox Mode</span>
+                </div>
+                <div class="flex items-center space-x-1 bg-slate-800 p-1 rounded-lg border border-slate-700">
+                    <span class="text-[10px] text-slate-400 px-1">Mock TX:</span>
+                    <select id="mock-tx-outcome" class="bg-slate-900 text-xs text-emerald-400 font-semibold rounded px-1.5 py-0.5 outline-none cursor-pointer">
+                        <option value="paid">Paid (Успех)</option>
+                        <option value="cancelled">Cancelled (Отмена)</option>
+                        <option value="failed">Failed (Ошибка)</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2">
+                <div class="bg-slate-800/80 rounded-xl p-2.5 border border-slate-700/60 flex flex-col items-center">
+                    <span class="text-[11px] text-slate-400 uppercase tracking-wider">Монеты</span>
+                    <span id="balance-coins" class="text-base sm:text-lg font-extrabold text-amber-400 truncate max-w-full">0</span>
+                </div>
+                <div class="bg-slate-800/80 rounded-xl p-2.5 border border-slate-700/60 flex flex-col items-center">
+                    <span class="text-[11px] text-slate-400 uppercase tracking-wider">TG Stars ⭐</span>
+                    <span id="balance-stars" class="text-base sm:text-lg font-extrabold text-yellow-300">250</span>
+                </div>
+                <div class="bg-slate-800/80 rounded-xl p-2.5 border border-slate-700/60 flex flex-col items-center">
+                    <span class="text-[11px] text-slate-400 uppercase tracking-wider">TON 💎</span>
+                    <span id="balance-ton" class="text-base sm:text-lg font-extrabold text-sky-400">5.00</span>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Основной контент -->
+    <main class="flex-1 max-w-md w-full mx-auto p-4 pb-24 overflow-y-auto">
+
+        <!-- ВКЛАДКА 1: КЛИКЕР -->
+        <section id="tab-game" class="tab-content flex flex-col items-center justify-between min-h-[62vh]">
+            <div class="w-full flex justify-between items-center bg-slate-900/70 p-3 rounded-2xl border border-slate-800">
+                <div>
+                    <div class="text-xs text-slate-400">За клик</div>
+                    <div class="text-sm font-bold text-white">+<span id="stat-per-click">1</span> <span id="vip-badge" class="hidden ml-1 text-[10px] bg-gradient-to-r from-amber-500 to-pink-500 text-white px-1.5 py-0.5 rounded-full">VIP x2</span></div>
+                </div>
+                <div class="text-center">
+                    <div class="text-xs text-slate-400">Авто-доход</div>
+                    <div class="text-sm font-bold text-emerald-400">+<span id="stat-per-sec">0</span>/сек</div>
+                </div>
+                <div class="text-right">
+                    <div class="text-xs text-slate-400">Множитель</div>
+                    <div class="text-sm font-bold text-purple-400">x<span id="stat-multiplier">1</span></div>
+                </div>
+            </div>
+
+            <div class="my-6 relative flex items-center justify-center">
+                <button id="main-click-btn" class="coin-btn w-52 h-52 sm:w-60 sm:h-60 rounded-full flex flex-col items-center justify-center border-4 border-yellow-200/80 shadow-2xl relative cursor-pointer focus:outline-none">
+                    <svg class="w-24 h-24 text-yellow-950/80 drop-shadow" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z"/>
+                    </svg>
+                    <span class="text-xs font-extrabold uppercase tracking-widest text-yellow-950/80 mt-1">TAP TO EARN</span>
+                </button>
+            </div>
+
+            <div class="w-full space-y-3">
+                <div class="bg-slate-900 p-3 rounded-2xl border border-slate-800">
+                    <div class="flex justify-between text-xs font-semibold mb-1.5">
+                        <span class="flex items-center text-amber-400">⚡ Энергия</span>
+                        <span><span id="energy-current">500</span> / <span id="energy-max">500</span></span>
+                    </div>
+                    <div class="w-full bg-slate-800 h-3 rounded-full overflow-hidden p-0.5">
+                        <div id="energy-bar" class="bg-gradient-to-r from-amber-500 to-yellow-300 h-full rounded-full transition-all duration-150" style="width: 100%"></div>
+                    </div>
+                </div>
+
+                <button onclick="handleAdRequest('energy')" class="w-full py-3 px-4 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 active:scale-[0.98] transition rounded-2xl font-semibold text-sm flex items-center justify-between shadow-lg shadow-indigo-950/50 border border-indigo-400/30">
+                    <span class="flex items-center gap-2">
+                        <span class="text-lg">🎬</span>
+                        <span>Восстановить энергию (Rewarded Ad)</span>
+                    </span>
+                    <span class="text-xs bg-white/20 px-2 py-1 rounded-lg">100% ⚡</span>
+                </button>
+            </div>
+        </section>
+
+        <!-- ВКЛАДКА 2: МАГАЗИН -->
+        <section id="tab-shop" class="tab-content hidden space-y-5">
+            <div>
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-sm font-bold uppercase tracking-wider text-yellow-400 flex items-center gap-1.5">
+                        <span>⭐ Telegram Stars (XTR)</span>
+                    </h2>
+                    <span class="text-[11px] text-slate-400">PaymentAdapter</span>
+                </div>
+                <div id="stars-products-container" class="space-y-2.5"></div>
+            </div>
+
+            <div>
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-sm font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
+                        <span>💎 TON Connect / Web3</span>
+                    </h2>
+                    <button id="ton-connect-btn" onclick="handleTonWalletToggle()" class="text-xs bg-sky-500/20 text-sky-300 border border-sky-500/40 px-2.5 py-1 rounded-lg font-semibold hover:bg-sky-500/30 transition">
+                        Подключить кошелек
+                    </button>
+                </div>
+                <div id="ton-products-container" class="space-y-2.5"></div>
+            </div>
+
+            <div>
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-sm font-bold uppercase tracking-wider text-purple-400">
+                        📺 Рекламные форматы (AdAdapter)
+                    </h2>
+                    <span class="text-[11px] text-slate-400">Adsgram / Monetag</span>
+                </div>
+                <div class="grid grid-cols-2 gap-2.5">
+                    <button onclick="handleAdRequest('double_coins')" class="bg-slate-900 hover:bg-slate-800 border border-slate-800 p-3 rounded-2xl text-left transition active:scale-95">
+                        <div class="text-lg mb-1">🎁</div>
+                        <div class="font-bold text-xs text-white">Rewarded Video</div>
+                        <div class="text-[11px] text-purple-400 mt-0.5">+1,500 монет</div>
+                    </button>
+                    <button onclick="handleInterstitialRequest()" class="bg-slate-900 hover:bg-slate-800 border border-slate-800 p-3 rounded-2xl text-left transition active:scale-95">
+                        <div class="text-lg mb-1">🖼️</div>
+                        <div class="font-bold text-xs text-white">Interstitial Banner</div>
+                        <div class="text-[11px] text-slate-400 mt-0.5">Тест межстраничной</div>
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- ВКЛАДКА 3: КАЗИНО / РУЛЕТКА -->
+        <section id="tab-casino" class="tab-content hidden space-y-5">
+            <div class="bg-gradient-to-b from-slate-900 to-purple-950/30 border border-purple-500/30 p-5 rounded-3xl text-center space-y-4">
+                <div>
+                    <span class="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">Gacha &amp; Monetization</span>
+                    <h2 class="text-xl font-extrabold text-white mt-2">🎰 Колесо Фортуны</h2>
+                    <p class="text-xs text-slate-400 mt-1">Тест гибридной монетизации: крути за просмотр рекламы или за донат в Telegram Stars.</p>
+                </div>
+
+                <div class="bg-slate-950 border-2 border-amber-500/50 rounded-2xl p-4 shadow-inner relative overflow-hidden">
+                    <div id="casino-display" class="text-2xl sm:text-3xl font-black text-amber-400 py-4 tracking-wide transition-all">
+                        🎁 Испытай удачу!
+                    </div>
+                    <div id="casino-subtext" class="text-[11px] text-slate-400">
+                        Призы: Монеты, 30 ⭐ Stars или 0.25 💎 TON
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <button id="btn-spin-ad" onclick="handleCasinoSpin('ad')" class="bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-bold text-xs py-3.5 px-4 rounded-2xl transition active:scale-95 flex flex-col items-center justify-center shadow-lg">
+                        <span class="text-sm">🎬 Бесплатный спин</span>
+                        <span class="text-[10px] text-indigo-200 font-normal mt-0.5">За просмотр Rewarded Ad</span>
+                    </button>
+
+                    <button id="btn-spin-stars" onclick="handleCasinoSpin('stars')" class="bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-extrabold text-xs py-3.5 px-4 rounded-2xl transition active:scale-95 flex flex-col items-center justify-center shadow-lg">
+                        <span class="text-sm">⭐ VIP Спин (15 Stars)</span>
+                        <span class="text-[10px] text-slate-800 font-semibold mt-0.5">Повышенный шанс на TON</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="bg-slate-900 border border-slate-800 p-4 rounded-2xl">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2.5">📊 Таблица выплат (RNG Sandbox)</h3>
+                <div class="space-y-1.5 text-xs">
+                    <div class="flex justify-between text-slate-300"><span>🪙 +1,000 Монет</span><span class="text-slate-500">45%</span></div>
+                    <div class="flex justify-between text-slate-300"><span>💰 +5,000 Монет</span><span class="text-slate-500">25%</span></div>
+                    <div class="flex justify-between text-yellow-300 font-semibold"><span>⭐ +30 Telegram Stars</span><span class="text-slate-500">15%</span></div>
+                    <div class="flex justify-between text-sky-400 font-semibold"><span>💎 +0.25 TON</span><span class="text-slate-500">10%</span></div>
+                    <div class="flex justify-between text-amber-400 font-bold"><span>👑 ДЖЕКПОТ +25,000 Монет</span><span class="text-slate-500">5%</span></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ВКЛАДКА 4: ЗАДАНИЯ И РЕФЕРАЛЫ -->
+        <section id="tab-tasks" class="tab-content hidden space-y-5">
+            <div class="bg-gradient-to-br from-slate-900 to-indigo-950/40 border border-indigo-500/30 p-4 rounded-2xl">
+                <h2 class="font-bold text-base text-white mb-1">👥 Партнерская программа</h2>
+                <p class="text-xs text-slate-400 mb-3">Тестирование <code class="text-indigo-300">t.me/bot?startapp=ref_123</code> и начисления CPA-бонусов.</p>
+
+                <div class="flex items-center gap-2 mb-3">
+                    <input id="ref-link-input" type="text" readonly value="https://t.me/DemoClickerBot/app?startapp=ref_777" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-300 outline-none">
+                    <button onclick="copyRefLink()" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-3.5 py-2 rounded-xl shrink-0 transition active:scale-95">
+                        Копия
+                    </button>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2">
+                    <button onclick="shareTelegramLink()" class="bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold py-2.5 px-3 rounded-xl transition active:scale-95">
+                        📤 Поделиться в TG
+                    </button>
+                    <button onclick="simulateReferralJoin()" class="bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30 text-xs font-bold py-2.5 px-3 rounded-xl transition active:scale-95">
+                        + Симулировать друга
+                    </button>
+                </div>
+            </div>
+
+            <div>
+                <h3 class="text-sm font-bold uppercase tracking-wider text-slate-400 mb-2.5">📋 Спонсорские задания (CPA / Офферы)</h3>
+                <div class="space-y-2.5" id="tasks-list">
+                    <div id="task-channel" class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl flex items-center justify-between">
+                        <div>
+                            <div class="font-bold text-sm text-white">Подписка на канал спонсора</div>
+                            <div class="text-xs text-amber-400">+2,500 монет</div>
+                        </div>
+                        <button onclick="completeTask('task-channel', 2500, 'Подписка на TG канал')" class="bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl border border-slate-700 transition">
+                            Выполнить
+                        </button>
+                    </div>
+
+                    <div id="task-partner-bot" class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl flex items-center justify-between">
+                        <div>
+                            <div class="font-bold text-sm text-white">Запуск партнерского Mini App</div>
+                            <div class="text-xs text-amber-400">+5,000 монет</div>
+                        </div>
+                        <button onclick="completeTask('task-partner-bot', 5000, 'Запуск партнерского бота')" class="bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl border border-slate-700 transition">
+                            Выполнить
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ВКЛАДКА 5: API ЛОГИ -->
+        <section id="tab-debug" class="tab-content hidden space-y-4">
+            <div class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-sm font-bold text-emerald-400">🛠️ Лог событий монетизации и Webhooks</h2>
+                    <button onclick="clearLogs()" class="text-[11px] text-slate-400 hover:text-white underline">Очистить</button>
+                </div>
+                <p class="text-xs text-slate-400 mb-3">Адаптеры <code class="text-slate-200">PaymentAdapter</code>, <code class="text-slate-200">TonAdapter</code> и <code class="text-slate-200">AdAdapter</code> пишут сюда все вызовы и статусы.</p>
+
+                <div id="event-logs" class="bg-slate-950 border border-slate-800 rounded-xl p-3 h-64 overflow-y-auto font-mono text-[11px] space-y-2 text-slate-300">
+                    <div class="text-slate-500">[System] Инициализация архитектуры монетизации...</div>
+                </div>
+            </div>
+
+            <div class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl space-y-2.5">
+                <h3 class="text-xs font-bold uppercase text-slate-400">Управление тестовым стендом</h3>
+                <div class="grid grid-cols-2 gap-2">
+                    <button onclick="refillTestWallets()" class="bg-slate-800 hover:bg-slate-700 text-xs font-semibold py-2.5 px-3 rounded-xl border border-slate-700">
+                        +250 ⭐ и +5 TON
+                    </button>
+                    <button onclick="resetAllProgress()" class="bg-rose-950/50 hover:bg-rose-900/60 text-rose-300 text-xs font-semibold py-2.5 px-3 rounded-xl border border-rose-800/50">
+                        Сбросить прогресс
+                    </button>
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- Нижняя навигационная панель -->
+    <nav class="fixed bottom-0 left-0 right-0 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 z-30">
+        <div class="max-w-md mx-auto grid grid-cols-5 gap-1 p-2">
+            <button onclick="switchTab('game')" id="nav-game" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl bg-slate-800 text-amber-400 transition">
+                <span class="text-lg">🪙</span>
+                <span class="text-[10px] font-semibold mt-0.5">Кликер</span>
+            </button>
+            <button onclick="switchTab('shop')" id="nav-shop" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-slate-400 hover:text-slate-200 transition">
+                <span class="text-lg">💎</span>
+                <span class="text-[10px] font-semibold mt-0.5">Магазин</span>
+            </button>
+            <button onclick="switchTab('casino')" id="nav-casino" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-slate-400 hover:text-slate-200 transition">
+                <span class="text-lg">🎰</span>
+                <span class="text-[10px] font-semibold mt-0.5">Казик</span>
+            </button>
+            <button onclick="switchTab('tasks')" id="nav-tasks" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-slate-400 hover:text-slate-200 transition">
+                <span class="text-lg">🎯</span>
+                <span class="text-[10px] font-semibold mt-0.5">Задания</span>
+            </button>
+            <button onclick="switchTab('debug')" id="nav-debug" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-slate-400 hover:text-slate-200 transition">
+                <span class="text-lg">📜</span>
+                <span class="text-[10px] font-semibold mt-0.5">API Логи</span>
+            </button>
+        </div>
+    </nav>
+
+    <!-- Модальное окно -->
+    <div id="custom-modal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-slate-900 border border-slate-700 rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-4">
+            <div class="flex items-center justify-between">
+                <span id="modal-badge" class="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">SDK Simulation</span>
+                <button id="modal-close-x" onclick="closeModal()" class="text-slate-400 hover:text-white text-lg font-bold px-2">&times;</button>
+            </div>
+            <div>
+                <h3 id="modal-title" class="text-lg font-extrabold text-white">Заголовок</h3>
+                <p id="modal-desc" class="text-xs text-slate-300 mt-1 leading-relaxed">Описание процесса...</p>
+            </div>
+            <div id="modal-progress-container" class="hidden space-y-1.5">
+                <div class="flex justify-between text-xs text-slate-400">
+                    <span>Просмотр рекламного ролика...</span>
+                    <span id="modal-timer">3с</span>
+                </div>
+                <div class="w-full bg-slate-800 h-2.5 rounded-full overflow-hidden">
+                    <div id="modal-progress-bar" class="bg-indigo-500 h-full w-0 transition-all duration-100"></div>
+                </div>
+            </div>
+            <div id="modal-actions" class="flex gap-2 pt-1">
+                <button id="modal-confirm-btn" class="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs py-3 rounded-xl transition">
+                    Продолжить
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast-container" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 pointer-events-none flex flex-col items-center space-y-2 w-full max-w-xs px-4"></div>
+
+    <script>
+        /**
+         * 1. ЦЕНТРАЛЬНЫЙ КОНФИГ ТОВАРОВ И НАГРАД (ЛЕГКО ПЕРЕНОСИТЬ НА БЭКЕНД)
+         */
+        const CATALOG = {
+            starsProducts: [
+                {
+                    sku: 'chest_5k',
+                    title: 'Сундук Монет (+5,000)',
+                    subtitle: 'Мгновенное пополнение баланса',
+                    priceStars: 10,
+                    badgeText: '10 ⭐',
+                    isVip: false,
+                    grant: (st) => { st.coins += 5000; }
+                },
+                {
+                    sku: 'gold_finger',
+                    title: 'Золотой Палец (+5 за клик)',
+                    subtitle: 'Постоянное усиление силы клика',
+                    priceStars: 25,
+                    badgeText: '25 ⭐',
+                    isVip: false,
+                    grant: (st) => { st.clickPower += 5; }
+                },
+                {
+                    sku: 'vip_sub',
+                    title: '👑 VIP Статус (Подписка)',
+                    subtitle: 'Множитель x2 на все клики + авто-клик',
+                    priceStars: 50,
+                    badgeText: '50 ⭐/мес',
+                    isVip: true,
+                    grant: (st) => { st.isVip = true; st.autoIncome += 10; }
+                }
+            ],
+            tonProducts: [
+                {
+                    sku: 'mega_farm',
+                    title: 'Мега-Ферма (+25/сек)',
+                    subtitle: 'Пассивный майнинг монет каждую секунду',
+                    amountTon: 0.5,
+                    grant: (st) => { st.autoIncome += 25; }
+                }
+            ],
+            casinoSpinPriceStars: 15,
+            casinoPrizes: [
+                { label: '🪙 +1,000 монет', type: 'coins', amount: 1000, weight: 45 },
+                { label: '💰 +5,000 монет', type: 'coins', amount: 5000, weight: 25 },
+                { label: '⭐ +30 Stars', type: 'stars', amount: 30, weight: 15 },
+                { label: '💎 +0.25 TON', type: 'ton', amount: 0.25, weight: 10 },
+                { label: '👑 ДЖЕКПОТ +25,000!', type: 'coins', amount: 25000, weight: 5 }
+            ]
+        };
+
+        /**
+         * 2. СОСТОЯНИЕ И TELEGRAM SDK
+         */
+        const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+        const isTelegramEnv = Boolean(tg && tg.initData);
+
+        const defaultState = {
+            coins: 0,
+            starsBalance: 250,
+            tonBalance: 5.00,
+            clickPower: 1,
+            autoIncome: 0,
+            isVip: false,
+            energy: 500,
+            maxEnergy: 500,
+            tonConnected: false,
+            tonAddress: 'UQD...9x7A',
+            completedTasks: []
+        };
+
+        let state = JSON.parse(localStorage.getItem('tg_clicker_monetization_state')) || { ...defaultState };
+
+        function saveState() {
+            localStorage.setItem('tg_clicker_monetization_state', JSON.stringify(state));
+        }
+
+        /**
+         * 3. АДАПТЕРЫ МОНЕТИЗАЦИИ (ЕДИНЫЕ ТОЧКИ ДЛЯ РЕАЛЬНОЙ ИНТЕГРАЦИИ)
+         * В продакшене заменяются методы внутри этих объектов без правок UI и игровой логики.
+         */
+        const PaymentAdapter = {
+            // В реальном проекте: запрос invoice_link с вашего бэкенда -> tg.openInvoice(invoiceUrl, cb)
+            async payWithStars({ sku, title, priceStars }) {
+                const mockOutcome = document.getElementById('mock-tx-outcome').value;
+                logEvent('PaymentAdapter', `payWithStars: sku=${sku}, price=${priceStars} XTR, env=${isTelegramEnv ? 'TG' : 'Sandbox'}`);
+
+                if (mockOutcome === 'paid' && state.starsBalance < priceStars) {
+                    return { status: 'failed', reason: 'insufficient_sandbox_stars' };
+                }
+
+                return new Promise((resolve) => {
+                    openModal({
+                        badge: 'Telegram Stars (XTR)',
+                        title: `Оплата: ${title}`,
+                        desc: isTelegramEnv
+                            ? `Подтвердите оплату ${priceStars} ⭐ через Telegram.`
+                            : `Симуляция openInvoice(): списание ${priceStars} ⭐, статус "${mockOutcome.toUpperCase()}".`,
+                        confirmText: `Оплатить ${priceStars} ⭐`,
+                        onConfirm: () => {
+                            closeModal();
+                            resolve({ status: mockOutcome });
+                        }
+                    });
+                });
+            }
+        };
+
+        const TonAdapter = {
+            merchantAddress: 'UQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJKZ', // Заменить на свой кошелек
+
+            async connectWallet() {
+                // В реальном проекте: tonConnectUI.openModal()
+                state.tonConnected = !state.tonConnected;
+                logEvent('TonAdapter', state.tonConnected ? `Подключен: ${state.tonAddress}` : 'Кошелек отключен');
+                return { connected: state.tonConnected, address: state.tonAddress };
+            },
+
+            async sendPayment({ sku, title, amountTon }) {
+                // В реальном проекте: tonConnectUI.sendTransaction({ validUntil, messages: [{ address, amount }] })
+                if (!state.tonConnected) {
+                    return { status: 'failed', reason: 'wallet_not_connected' };
+                }
+                const mockOutcome = document.getElementById('mock-tx-outcome').value;
+                if (mockOutcome === 'paid' && state.tonBalance < amountTon) {
+                    return { status: 'failed', reason: 'insufficient_sandbox_ton' };
+                }
+
+                return new Promise((resolve) => {
+                    openModal({
+                        badge: 'TON Connect SDK',
+                        title: `Подтверждение: ${title}`,
+                        desc: `Перевод ${amountTon} TON с ${state.tonAddress}. Комиссия сети: ~0.005 TON.`,
+                        confirmText: `Подтвердить (${amountTon} TON)`,
+                        onConfirm: () => {
+                            closeModal();
+                            if (mockOutcome === 'paid') {
+                                resolve({ status: 'paid', txHash: `0x${Math.random().toString(16).slice(2, 14)}` });
+                            } else {
+                                resolve({ status: mockOutcome });
+                            }
+                        }
+                    });
+                });
+            }
+        };
+
+        const AdAdapter = {
+            // В реальном проекте: window.Adsgram.init({ blockId: '...' }).show()
+            showRewarded(placementId) {
+                logEvent('AdAdapter', `showRewarded: placement="${placementId}"`);
+                return new Promise((resolve) => {
+                    const modal = document.getElementById('custom-modal');
+                    const progressContainer = document.getElementById('modal-progress-container');
+                    const progressBar = document.getElementById('modal-progress-bar');
+                    const timerLabel = document.getElementById('modal-timer');
+                    const actions = document.getElementById('modal-actions');
+                    const closeX = document.getElementById('modal-close-x');
+
+                    document.getElementById('modal-badge').textContent = 'Rewarded Video Ad';
+                    document.getElementById('modal-title').textContent = 'Реклама спонсора';
+                    document.getElementById('modal-desc').textContent = 'Досмотрите ролик до конца, чтобы получить гарантированную награду.';
+
+                    progressContainer.classList.remove('hidden');
+                    actions.classList.add('hidden');
+                    closeX.classList.add('hidden');
+                    modal.classList.remove('hidden');
+                    modal.classList.add('flex');
+
+                    let elapsed = 0;
+                    const duration = 3000;
+                    const interval = setInterval(() => {
+                        elapsed += 100;
+                        const pct = Math.min(100, (elapsed / duration) * 100);
+                        progressBar.style.width = `${pct}%`;
+                        timerLabel.textContent = `${Math.ceil((duration - elapsed) / 1000)}с`;
+
+                        if (elapsed >= duration) {
+                            clearInterval(interval);
+                            progressContainer.classList.add('hidden');
+                            actions.classList.remove('hidden');
+                            closeX.classList.remove('hidden');
+                            closeModal();
+                            resolve({ rewarded: true, placementId });
+                        }
+                    }, 100);
+                });
+            },
+
+            showInterstitial(placementId) {
+                logEvent('AdAdapter', `showInterstitial: placement="${placementId}"`);
+                return new Promise((resolve) => {
+                    openModal({
+                        badge: 'Interstitial Ad',
+                        title: 'Межстраничный баннер',
+                        desc: 'Показ межстраничного объявления (модель CPM). Награда за просмотр не начисляется.',
+                        confirmText: 'Закрыть рекламу',
+                        onConfirm: () => {
+                            closeModal();
+                            resolve({ closed: true, placementId });
+                        }
+                    });
+                });
+            }
+        };
+
+        /**
+         * 4. ЗВУКИ И ИНИЦИАЛИЗАЦИЯ
+         */
+        let synth = null;
+        function playSound(type) {
+            try {
+                if (typeof Tone === 'undefined') return;
+                if (Tone.context.state !== 'running') {
+                    Tone.start();
+                }
+                if (!synth) {
+                    synth = new Tone.PolySynth(Tone.Synth).toDestination();
+                    synth.volume.value = -12;
+                }
+                if (type === 'click') synth.triggerAttackRelease('C6', '32n');
+                else if (type === 'buy') synth.triggerAttackRelease(['E5', 'G5', 'C6'], '16n');
+                else if (type === 'error') synth.triggerAttackRelease(['C3', 'B2'], '8n');
+            } catch (e) {}
+        }
+
+        window.addEventListener('DOMContentLoaded', () => {
+            if (tg) {
+                tg.ready();
+                tg.expand();
+                if (tg.setHeaderColor) tg.setHeaderColor('#0f172a');
+            }
+
+            const envLabel = document.getElementById('tg-env-label');
+            const statusDot = document.getElementById('tg-status-dot');
+
+            if (isTelegramEnv) {
+                envLabel.textContent = `TG Mini App (v${tg.version || '7.0+'})`;
+                statusDot.classList.remove('bg-amber-400');
+                statusDot.classList.add('bg-emerald-400');
+                logEvent('Telegram.WebApp', `Нативная среда TG. User ID: ${tg.initDataUnsafe?.user?.id || 'unknown'}`);
+            } else {
+                envLabel.textContent = 'Browser Sandbox (Эмуляция TG)';
+                logEvent('Sandbox', 'Запущено в браузере. Адаптеры работают в режиме симуляции.');
+            }
+
+            renderShopItems();
+            state.completedTasks.forEach(taskId => markTaskCompletedUI(taskId));
+            updateUI();
+            startGameLoops();
+        });
+
+        /**
+         * 5. РЕНДЕР МАГАЗИНА ИЗ КОНФИГА И ОБРАБОТЧИКИ ПОКУПОК
+         */
+        function renderShopItems() {
+            const starsContainer = document.getElementById('stars-products-container');
+            starsContainer.innerHTML = '';
+
+            CATALOG.starsProducts.forEach((item) => {
+                const row = document.createElement('div');
+                const cardClasses = item.isVip
+                    ? 'bg-gradient-to-r from-slate-900 to-amber-950/30 border border-amber-500/40 p-3.5 rounded-2xl flex items-center justify-between'
+                    : 'bg-slate-900 border border-slate-800 p-3.5 rounded-2xl flex items-center justify-between';
+
+                const btnClasses = item.isVip
+                    ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 font-extrabold text-xs px-3.5 py-2.5 rounded-xl transition active:scale-95 flex items-center gap-1'
+                    : 'bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-extrabold text-xs px-3.5 py-2.5 rounded-xl transition active:scale-95 flex items-center gap-1';
+
+                const btnId = item.isVip ? 'id="btn-buy-vip"' : '';
+                row.className = cardClasses;
+                row.innerHTML = `
+                    <div>
+                        <div class="font-bold text-sm ${item.isVip ? 'text-amber-300' : 'text-white'}">${item.title}</div>
+                        <div class="text-xs ${item.isVip ? 'text-slate-300' : 'text-slate-400'}">${item.subtitle}</div>
+                    </div>
+                    <button ${btnId} onclick="handleStarsPurchase('${item.sku}')" class="${btnClasses}">
+                        <span>${item.badgeText}</span>
+                    </button>
+                `;
+                starsContainer.appendChild(row);
+            });
+
+            const tonContainer = document.getElementById('ton-products-container');
+            tonContainer.innerHTML = '';
+
+            CATALOG.tonProducts.forEach((item) => {
+                const row = document.createElement('div');
+                row.className = 'bg-slate-900 border border-slate-800 p-3.5 rounded-2xl flex items-center justify-between';
+                row.innerHTML = `
+                    <div>
+                        <div class="font-bold text-sm text-white">${item.title}</div>
+                        <div class="text-xs text-slate-400">${item.subtitle}</div>
+                    </div>
+                    <button onclick="handleTonPurchase('${item.sku}')" class="bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs px-3.5 py-2.5 rounded-xl transition active:scale-95 flex items-center gap-1">
+                        <span>${item.amountTon}</span> <span>TON</span>
+                    </button>
+                `;
+                tonContainer.appendChild(row);
+            });
+        }
+
+        async function handleStarsPurchase(sku) {
+            const product = CATALOG.starsProducts.find((p) => p.sku === sku);
+            if (!product) return;
+
+            const res = await PaymentAdapter.payWithStars(product);
+            logEvent('Payment Result', `SKU=${sku}, статус=${res.status}`);
+
+            if (res.status === 'paid') {
+                state.starsBalance -= product.priceStars;
+                product.grant(state);
+                playSound('buy');
+                triggerHaptic('success');
+                showToast(`✅ Куплено: ${product.title}`, 'success');
+            } else if (res.status === 'cancelled') {
+                triggerHaptic('warning');
+                showToast('⚠️ Оплата отменена пользователем.', 'warning');
+            } else {
+                playSound('error');
+                triggerHaptic('error');
+                showToast('❌ Ошибка платежа или не хватает Stars.', 'error');
+            }
+            updateUI();
+            saveState();
+        }
+
+        async function handleTonWalletToggle() {
+            const res = await TonAdapter.connectWallet();
+            showToast(res.connected ? '💎 TON кошелек подключен' : 'Кошелек отключен', 'info');
+            updateUI();
+            saveState();
+        }
+
+        async function handleTonPurchase(sku) {
+            const product = CATALOG.tonProducts.find((p) => p.sku === sku);
+            if (!product) return;
+
+            const res = await TonAdapter.sendPayment(product);
+            if (res.status === 'paid') {
+                state.tonBalance -= product.amountTon;
+                product.grant(state);
+                playSound('buy');
+                triggerHaptic('success');
+                logEvent('TON Confirmed', `SKU=${sku}, hash=${res.txHash}`);
+                showToast(`💎 Оплачено ${product.amountTon} TON!`, 'success');
+            } else {
+                playSound('error');
+                triggerHaptic('error');
+                logEvent('TON Rejected', `SKU=${sku}, reason=${res.reason || res.status}`);
+                showToast('❌ Транзакция не выполнена.', 'error');
+            }
+            updateUI();
+            saveState();
+        }
+
+        async function handleAdRequest(placementId) {
+            const res = await AdAdapter.showRewarded(placementId);
+            if (!res.rewarded) return;
+
+            if (placementId === 'energy') {
+                state.energy = state.maxEnergy;
+                showToast('⚡ Энергия восстановлена на 100%!', 'success');
+            } else if (placementId === 'double_coins') {
+                state.coins += 1500;
+                showToast('🎁 Начислено +1,500 монет!', 'success');
+            }
+            playSound('buy');
+            triggerHaptic('success');
+            updateUI();
+            saveState();
+        }
+
+        async function handleInterstitialRequest() {
+            await AdAdapter.showInterstitial('tab_shop_banner');
+            logEvent('AdAdapter', 'Межстраничный баннер закрыт');
+        }
+
+        /**
+         * 6. КАЗИНО / РУЛЕТКА (ИСПОЛЬЗУЕТ AdAdapter И PaymentAdapter)
+         */
+        let isSpinning = false;
+
+        async function handleCasinoSpin(mode) {
+            if (isSpinning) return;
+
+            if (mode === 'ad') {
+                const adRes = await AdAdapter.showRewarded('casino_spin');
+                if (adRes.rewarded) {
+                    runCasinoWheel('ad');
+                }
+            } else if (mode === 'stars') {
+                const price = CATALOG.casinoSpinPriceStars;
+                const payRes = await PaymentAdapter.payWithStars({
+                    sku: 'casino_vip_spin',
+                    title: 'VIP Спин в Рулетке',
+                    priceStars: price
+                });
+                if (payRes.status === 'paid') {
+                    state.starsBalance -= price;
+                    updateUI();
+                    saveState();
+                    runCasinoWheel('stars');
+                } else {
+                    showToast('⚠️ VIP спин не оплачен.', 'warning');
+                }
+            }
+        }
+
+        function runCasinoWheel(mode) {
+            isSpinning = true;
+            const display = document.getElementById('casino-display');
+            const subtext = document.getElementById('casino-subtext');
+            const prizes = CATALOG.casinoPrizes;
+
+            subtext.textContent = 'Барабан вращается...';
+            let ticks = 0;
+            const maxTicks = 18;
+
+            const rollInterval = setInterval(() => {
+                display.textContent = prizes[ticks % prizes.length].label;
+                playSound('click');
+                triggerHaptic('light');
+                ticks++;
+
+                if (ticks >= maxTicks) {
+                    clearInterval(rollInterval);
+                    const pool = [];
+                    prizes.forEach((p) => {
+                        const weight = (mode === 'stars' && p.type !== 'coins') ? p.weight * 2 : p.weight;
+                        for (let i = 0; i < weight; i++) pool.push(p);
+                    });
+                    const won = pool[Math.floor(Math.random() * pool.length)];
+
+                    display.textContent = won.label;
+                    subtext.textContent = `Выигрыш начислен! (${mode === 'stars' ? 'VIP режим' : 'Ad спин'})`;
+
+                    if (won.type === 'coins') state.coins += won.amount;
+                    if (won.type === 'stars') state.starsBalance += won.amount;
+                    if (won.type === 'ton') state.tonBalance += won.amount;
+
+                    playSound('buy');
+                    triggerHaptic('success');
+                    logEvent('Casino RNG', `mode=${mode}, won="${won.label}"`);
+                    showToast(`🎰 Выигрыш: ${won.label}`, 'success');
+                    isSpinning = false;
+                    updateUI();
+                    saveState();
+                }
+            }, 85);
+        }
+
+        /**
+         * 7. КЛИКЕР, ЗАДАНИЯ, РЕФЕРАЛЫ И UI
+         */
+        const clickBtn = document.getElementById('main-click-btn');
+
+        function handleTap(clientX, clientY) {
+            if (state.energy < 1) {
+                showToast('⚡ Недостаточно энергии! Посмотрите рекламу.', 'error');
+                triggerHaptic('error');
+                return;
+            }
+            const mult = state.isVip ? 2 : 1;
+            const gain = state.clickPower * mult;
+            state.coins += gain;
+            state.energy = Math.max(0, state.energy - 1);
+
+            playSound('click');
+            triggerHaptic('light');
+            spawnFloatingText(clientX, clientY, `+${gain}`);
+            updateUI();
+            saveState();
+        }
+
+        clickBtn.addEventListener('pointerdown', (e) => {
+            e.preventDefault();
+            handleTap(e.clientX, e.clientY);
+        });
+
+        function spawnFloatingText(x, y, text) {
+            const el = document.createElement('div');
+            el.className = 'floating-text';
+            el.textContent = text;
+            const offsetX = (Math.random() - 0.5) * 30;
+            el.style.left = `${x + offsetX - 15}px`;
+            el.style.top = `${y - 20}px`;
+            document.body.appendChild(el);
+            setTimeout(() => el.remove(), 850);
+        }
+
+        function startGameLoops() {
+            setInterval(() => {
+                let changed = false;
+                if (state.energy < state.maxEnergy) {
+                    state.energy = Math.min(state.maxEnergy, state.energy + 2);
+                    changed = true;
+                }
+                if (state.autoIncome > 0) {
+                    const mult = state.isVip ? 2 : 1;
+                    state.coins += state.autoIncome * mult;
+                    changed = true;
+                }
+                if (changed) {
+                    updateUI();
+                    saveState();
+                }
+            }, 1000);
+        }
+
+        function updateUI() {
+            document.getElementById('balance-coins').textContent = Math.floor(state.coins).toLocaleString('ru-RU');
+            document.getElementById('balance-stars').textContent = state.starsBalance;
+            document.getElementById('balance-ton').textContent = state.tonBalance.toFixed(2);
+
+            const effectiveMultiplier = state.isVip ? 2 : 1;
+            document.getElementById('stat-per-click').textContent = state.clickPower * effectiveMultiplier;
+            document.getElementById('stat-per-sec').textContent = state.autoIncome * effectiveMultiplier;
+            document.getElementById('stat-multiplier').textContent = effectiveMultiplier;
+
+            const vipBadge = document.getElementById('vip-badge');
+            const vipBtn = document.getElementById('btn-buy-vip');
+            if (vipBtn) {
+                if (state.isVip) {
+                    vipBadge.classList.remove('hidden');
+                    vipBtn.textContent = 'Активна ✓';
+                    vipBtn.disabled = true;
+                    vipBtn.classList.add('opacity-60', 'cursor-not-allowed');
+                } else {
+                    vipBadge.classList.add('hidden');
+                }
+            }
+
+            document.getElementById('energy-current').textContent = Math.floor(state.energy);
+            document.getElementById('energy-max').textContent = state.maxEnergy;
+            const energyPct = Math.min(100, Math.max(0, (state.energy / state.maxEnergy) * 100));
+            document.getElementById('energy-bar').style.width = `${energyPct}%`;
+
+            const tonBtn = document.getElementById('ton-connect-btn');
+            if (state.tonConnected) {
+                tonBtn.textContent = `🟢 ${state.tonAddress}`;
+                tonBtn.classList.replace('text-sky-300', 'text-emerald-300');
+            } else {
+                tonBtn.textContent = 'Подключить кошелек';
+                tonBtn.classList.replace('text-emerald-300', 'text-sky-300');
+            }
+        }
+
+        function copyRefLink() {
+            const input = document.getElementById('ref-link-input');
+            input.select();
+            document.execCommand('copy');
+            logEvent('Referral', 'Реферальная ссылка скопирована');
+            showToast('📋 Ссылка скопирована!', 'success');
+        }
+
+        function shareTelegramLink() {
+            const url = encodeURIComponent('https://t.me/DemoClickerBot/app?startapp=ref_777');
+            const text = encodeURIComponent('Залетай в кликер и забирай бонус!');
+            const shareUrl = `https://t.me/share/url?url=${url}&text=${text}`;
+            logEvent('Telegram API', `openTelegramLink: ${shareUrl}`);
+            if (isTelegramEnv && tg.openTelegramLink) {
+                tg.openTelegramLink(shareUrl);
+            } else {
+                showToast('📤 Эмуляция окна "Поделиться в Telegram"', 'info');
+            }
+        }
+
+        function simulateReferralJoin() {
+            state.coins += 3000;
+            updateUI();
+            saveState();
+            playSound('buy');
+            logEvent('Referral Webhook', 'Новый реферал: +3,000 монет');
+            showToast('👥 Друг присоединился! +3,000 монет', 'success');
+        }
+
+        function completeTask(taskId, reward, title) {
+            if (state.completedTasks.includes(taskId)) return;
+            logEvent('CPA Task', `Проверка "${title}"...`);
+            setTimeout(() => {
+                state.completedTasks.push(taskId);
+                state.coins += reward;
+                markTaskCompletedUI(taskId);
+                playSound('buy');
+                triggerHaptic('success');
+                logEvent('CPA Task', `Подтверждено "${title}": +${reward} монет`);
+                showToast(`✅ Задание выполнено! +${reward} монет`, 'success');
+                updateUI();
+                saveState();
+            }, 600);
+        }
+
+        function markTaskCompletedUI(taskId) {
+            const el = document.getElementById(taskId);
+            if (!el) return;
+            const btn = el.querySelector('button');
+            btn.textContent = 'Готово ✓';
+            btn.disabled = true;
+            btn.className = 'bg-emerald-950/60 text-emerald-400 text-xs font-bold px-3.5 py-2 rounded-xl border border-emerald-700/50 cursor-default';
+        }
+
+        function refillTestWallets() {
+            state.starsBalance += 250;
+            state.tonBalance += 5.00;
+            logEvent('Sandbox', 'Пополнено +250 Stars и +5 TON');
+            showToast('💰 Балансы Stars и TON пополнены!', 'success');
+            updateUI();
+            saveState();
+        }
+
+        function resetAllProgress() {
+            state = { ...defaultState, completedTasks: [] };
+            saveState();
+            location.reload();
+        }
+
+        function switchTab(tabName) {
+            document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
+            document.getElementById(`tab-${tabName}`).classList.remove('hidden');
+
+            document.querySelectorAll('.nav-btn').forEach(btn => {
+                btn.classList.remove('bg-slate-800', 'text-amber-400');
+                btn.classList.add('text-slate-400');
+            });
+            const activeBtn = document.getElementById(`nav-${tabName}`);
+            activeBtn.classList.remove('text-slate-400');
+            activeBtn.classList.add('bg-slate-800', 'text-amber-400');
+            triggerHaptic('selection');
+        }
+
+        function openModal({ badge, title, desc, confirmText, onConfirm }) {
+            document.getElementById('modal-badge').textContent = badge;
+            document.getElementById('modal-title').textContent = title;
+            document.getElementById('modal-desc').textContent = desc;
+            const confirmBtn = document.getElementById('modal-confirm-btn');
+            confirmBtn.textContent = confirmText;
+            confirmBtn.onclick = onConfirm;
+
+            const modal = document.getElementById('custom-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeModal() {
+            const modal = document.getElementById('custom-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            const colors = {
+                success: 'bg-emerald-900/95 border-emerald-500 text-emerald-100',
+                error: 'bg-rose-900/95 border-rose-500 text-rose-100',
+                warning: 'bg-amber-900/95 border-amber-500 text-amber-100',
+                info: 'bg-slate-800/95 border-slate-600 text-slate-100'
+            };
+            toast.className = `px-4 py-2.5 rounded-2xl border text-xs font-semibold shadow-xl backdrop-blur-md transition-all duration-300 transform translate-y-0 ${colors[type] || colors.info}`;
+            toast.textContent = message;
+            container.appendChild(toast);
+
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                toast.style.transform = 'translateY(-10px)';
+                setTimeout(() => toast.remove(), 300);
+            }, 2600);
+        }
+
+        function triggerHaptic(style) {
+            if (!isTelegramEnv || !tg.HapticFeedback) return;
+            try {
+                if (['light', 'medium', 'heavy'].includes(style)) tg.HapticFeedback.impactOccurred(style);
+                else if (['success', 'warning', 'error'].includes(style)) tg.HapticFeedback.notificationOccurred(style);
+                else if (style === 'selection') tg.HapticFeedback.selectionChanged();
+            } catch (e) {}
+        }
+
+        function logEvent(source, message) {
+            const logsContainer = document.getElementById('event-logs');
+            if (!logsContainer) return;
+            const time = new Date().toLocaleTimeString('ru-RU', { hour12: false });
+            const entry = document.createElement('div');
+            entry.className = 'border-b border-slate-800/70 pb-1.5';
+            entry.innerHTML = `<span class="text-slate-500">[${time}]</span> <span class="text-sky-400 font-bold">[${source}]</span> <span>${message}</span>`;
+            logsContainer.prepend(entry);
+        }
+
+        function clearLogs() {
+            document.getElementById('event-logs').innerHTML = '<div class="text-slate-500">[System] Логи очищены.</div>';
+        }
+    </script>
+</body>
+</html>
